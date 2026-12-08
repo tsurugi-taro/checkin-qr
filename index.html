@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>研修会 セルフチェックイン</title>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    body { font-family: sans-serif; text-align: center; padding: 20px; background: #f4f6f9; margin: 0; }
+    #reader { width: 100%; max-width: 450px; margin: 0 auto; background: #000; border-radius: 12px; overflow: hidden; }
+    #result { margin: 20px auto 0; max-width: 450px; padding: 16px; border-radius: 12px; font-size: 1.1em; font-weight: bold; min-height: 80px; display: flex; align-items: center; justify-content: center; word-break: break-word; }
+    #btnStart { margin-top: 14px; padding: 12px 24px; font-size: 1em; font-weight: bold; border: none; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; }
+    .wait { background: #e2e8f0; color: #334155; }
+    .ok { background: #dcfce7; color: #166534; border: 3px solid #22c55e; }
+    .warn { background: #fef9c3; color: #854d0e; border: 3px solid #eab308; }
+    .err { background: #fee2e2; color: #991b1b; border: 3px solid #ef4444; }
+  </style>
+</head>
+<body>
+  <h2>研修会 セルフチェックイン</h2>
+  <p>印刷されたQRコードをカメラにかざしてください</p>
+  <div id="reader"></div>
+  <button id="btnStart" type="button" onclick="startCamera()">カメラを起動 / 再試行</button>
+  <div id="result" class="wait">ボタンを押すか、カメラ起動を待ってください...</div>
+
+  <script>
+    // ★ ここにGASのウェブアプリURL（https://script.google.com//edit）を貼る
+    const GAS_WEB_APP_URL = https://script.google.com/u/2/home/projects/1tA2pK84GK9PbUwKk-e5OLE_U1r5t20BDLNK-sDvBgrg-XD8FvQVLmbhb/edit;
+
+    let isProcessing = false;
+    let html5QrCode = null;
+    const resultDiv = document.getElementById('result');
+
+    function formatError(err) {
+      if (!err) return 'UnknownError: 不明なエラー';
+      const name = err.name || 'Error';
+      const message = err.message || String(err);
+      return name + ': ' + message;
+    }
+
+    function beep(freq = 880, duration = 150) {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        osc.frequency.value = freq;
+        osc.connect(ctx.destination);
+        osc.start();
+        setTimeout(() => osc.stop(), duration);
+      } catch (e) {}
+    }
+
+    function sendCheckInToGas(qrId) {
+      return new Promise((resolve, reject) => {
+        if (!GAS_WEB_APP_URL || GAS_WEB_APP_URL.indexOf('https://script.google.com/') !== 0) {
+          reject(new Error('GAS_WEB_APP_URL が未設定です'));
+          return;
+        }
+
+        const cbName = 'gasCheckInCb_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+        const script = document.createElement('script');
+        let finished = false;
+
+        const timer = setTimeout(() => {
+          if (finished) return;
+          finished = true;
+          cleanup();
+          reject(new Error('GASへの通信がタイムアウトしました'));
+        }, 10000);
+
+        function cleanup() {
+          clearTimeout(timer);
+          try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
+          if (script.parentNode) script.parentNode.removeChild(script);
+        }
+
+        window[cbName] = function(res) {
+          if (finished) return;
+          finished = true;
+          cleanup();
+          resolve(res);
+        };
+
+        script.onerror = function() {
+          if (finished) return;
+          finished = true;
+          cleanup();
+          reject(new Error('GASスクリプトの読み込みに失敗しました'));
+        };
+
+        const sep = GAS_WEB_APP_URL.indexOf('?') === -1 ? '?' : '&';
+        script.src = GAS_WEB_APP_URL + sep + 'id=' + encodeURIComponent(qrId) + '&callback=' + encodeURIComponent(cbName);
+        document.body.appendChild(script);
+      });
+    }
+
+    async function onScanSuccess(decodedText) {
+      if (isProcessing) return;
+      isProcessing = true;
+      resultDiv.className = 'wait';
+      resultDiv.innerText = '確認中... (' + decodedText + ')';
+
+      try {
+        const res = await sendCheckInToGas(decodedText);
+        if (res && res.success && !res.already) {
+          beep(1046, 200);
+          resultDiv.className = 'ok';
+          resultDiv.innerHTML = '✅ 受付完了！<br>' + res.org + ' ' + res.name + ' 様';
+        } else if (res && res.success && res.already) {
+          beep(523, 300);
+          resultDiv.className = 'warn';
+          resultDiv.innerHTML = '⚠️ すでに受付済みです<br>' + res.name + ' 様';
+        } else {
+          beep(220, 400);
+          resultDiv.className = 'err';
+          resultDiv.innerText = '❌ 名簿に見つかりません（ID: ' + decodedText + '）';
+        }
+      } catch (err) {
+        resultDiv.className = 'err';
+        resultDiv.innerText = '通信エラー: ' + formatError(err);
+      }
+
+      setTimeout(() => {
+        isProcessing = false;
+        resultDiv.className = 'wait';
+        resultDiv.innerText = '次のQRコードをかざしてください';
+      }, 2500);
+    }
+
+    async function startCamera() {
+      resultDiv.className = 'wait';
+      resultDiv.innerText = 'カメラを起動中...';
+
+      try {
+        if (!html5QrCode) {
+          html5QrCode = new Html5Qrcode("reader");
+        } else if (html5QrCode.isScanning) {
+          await html5QrCode.stop();
+        }
+
+        const config = { fps: 10, qrbox: { width: 250, height: 250 } };
+
+        try {
+          await html5QrCode.start({ facingMode: "user" }, config, onScanSuccess);
+          resultDiv.innerText = 'QRコードをかざしてください';
+        } catch (firstErr) {
+          const cameras = await Html5Qrcode.getCameras();
+          if (cameras && cameras.length > 0) {
+            const targetCam = cameras.find(c => /front|user|前面/i.test(c.label)) || cameras[0];
+            await html5QrCode.start(targetCam.id, config, onScanSuccess);
+            resultDiv.innerText = 'QRコードをかざしてください';
+          } else {
+            throw firstErr;
+          }
+        }
+      } catch (err) {
+        resultDiv.className = 'err';
+        resultDiv.innerHTML = '❌ カメラ起動エラー<br>' + formatError(err);
+      }
+    }
+
+    window.addEventListener('load', function() {
+      startCamera();
+    });
+  </script>
+</body>
+</html>
